@@ -64,6 +64,7 @@ public class HeaderHavocExtension implements BurpExtension {
                     new Class<?>[]{Integer.class, String.class, String.class, String.class, String.class, String.class, String.class});
             table.persistIn("table");
             table.setColumnWidths(40, 50, 360, 200, 280, 300, 70);
+            table.addToolbarComponent(Ui.button("CORS PoC…", e -> exportPocs()));
             JPanel root = new JPanel(new BorderLayout());
             root.add(Ui.header("HeaderHavoc — CORS & Host header attacks",
                     "Right-click a request → <b>HeaderHavoc: test CORS</b> / <b>test Host header</b>. Both also run as active scan checks; "
@@ -85,6 +86,45 @@ public class HeaderHavocExtension implements BurpExtension {
     }
 
     // ------------------------------------------------------------------ CORS
+
+    static String poc(HttpRequest probe, String origin, boolean credentials) {
+        return HavocLogic.corsPoc(probe.url(), probe.method(), probe.headerValue("Content-Type"), probe.bodyToString(), origin, credentials);
+    }
+
+    /** PoC pages for every High / Medium CORS row, one file. */
+    String pocs() {
+        StringBuilder all = new StringBuilder();
+        for (ResultsTable.Row row : table.rows()) {
+            String risk = String.valueOf(row.value(6));
+            if (!"CORS".equals(row.value(1)) || !(risk.equals("HIGH") || risk.equals("MEDIUM"))) continue;
+            HttpRequestResponse rr = row.messages().get("Probe");
+            if (rr == null || rr.response() == null) continue;
+            String origin = rr.request().headerValue("Origin");
+            boolean creds = "true".equalsIgnoreCase(String.valueOf(rr.response().headerValue("Access-Control-Allow-Credentials")).trim());
+            all.append("<!-- ").append(HavocLogic.htmlEsc(String.valueOf(row.value(3)))).append(" -->\n").append(poc(rr.request(), origin, creds)).append('\n');
+        }
+        return all.toString();
+    }
+
+    private void exportPocs() {
+        String text = pocs();
+        if (text.isEmpty()) {
+            JOptionPane.showMessageDialog(Ui.parent(api, table), "No High or Medium CORS findings in the table yet.");
+            return;
+        }
+        JFileChooser fc = new JFileChooser();
+        fc.setSelectedFile(new java.io.File("cors-poc.html"));
+        if (fc.showSaveDialog(Ui.parent(api, table)) != JFileChooser.APPROVE_OPTION) return;
+        java.io.File f = fc.getSelectedFile();
+        Workers.run(api, pool, () -> {
+            try {
+                java.nio.file.Files.writeString(f.toPath(), text, java.nio.charset.StandardCharsets.UTF_8);
+                api.logging().logToOutput(NAME + ": CORS proof of concept written to " + f);
+            } catch (java.io.IOException ex) {
+                api.logging().logToError(NAME + ": could not write " + f + ": " + ex.getMessage());
+            }
+        });
+    }
 
     List<AuditIssue> testCors(HttpRequestResponse base, Http http, boolean toTable) {
         List<AuditIssue> issues = new ArrayList<>();
@@ -114,7 +154,9 @@ public class HeaderHavocExtension implements BurpExtension {
                             + (r.credentials() ? " and " + Issues.code("Access-Control-Allow-Credentials: true") + "." : " (no credentials).")
                             + "<br><br>" + Text.html(p.why())
                             + (r.credentials() ? "" : "<br>Without credentials only unauthenticated data is exposed, which lowers the impact.")
-                            + (vary ? "" : "<br><b>Vary: Origin</b> is missing, so a cache may serve this response to other origins."),
+                            + (vary ? "" : "<br><b>Vary: Origin</b> is missing, so a cache may serve this response to other origins.")
+                            + (risk == HavocLogic.Risk.HIGH || risk == HavocLogic.Risk.MEDIUM
+                            ? "<br><br><b>Proof of concept</b> (also available from the HeaderHavoc tab → <i>CORS PoC…</i>):<pre>" + Text.html(poc(rr.request(), p.origin(), r.credentials())) + "</pre>" : ""),
                     CORS_FIX, CORS_BG, base, sev(risk), AuditIssueConfidence.CERTAIN, Issues.mark(rr, p.origin(), p.origin())));
         }
         return issues;

@@ -29,6 +29,7 @@ origins, and **Host header injection** where the application builds links, redir
 - Detects the canary in **Location, links, scripts, meta tags** and marks **cacheable** responses (cache poisoning potential) and **password-reset-like** endpoints.
 - Cache buster (`hhcb`) on every probe so testing never poisons real users.
 - Passive CORS check + active checks + context menu.
+- **CORS proof of concept** (new in 1.4): every High / Medium CORS issue contains a ready-to-host HTML page that reads the response with the victim's cookies (`fetch` with `credentials: 'include'`; the `null` origin uses a sandboxed iframe). **CORS PoC…** in the tab writes one page per finding. Target values are embedded as escaped JavaScript strings.
 - **Routing-based SSRF** (new in 1.2): sends Collaborator payloads in the Host header, an absolute request URL, `X-Forwarded-Host` and a duplicate Host header, then polls Collaborator — HTTP interactions are reported as **Routing-based SSRF (High)**, DNS-only as external service interaction. Runs per host in the active scanner.
 - **Reports & saved results** (new in 1.2.1): *Export report…* writes an HTML or Markdown report with the request/response evidence of every finding, and the results tables are saved in the Burp project file, so they are still there after a restart.
 
@@ -38,6 +39,7 @@ Host Header Inchecktion and passive header analysers cover parts of this. Header
 
 - **CORS**: arbitrary, `null`, prefix / suffix, subdomain, downgrade and special-character origins — judged with the application's own trusted origin, with credential-aware risk rating.
 - **Host header attacks**: 9 override headers, password-reset style reflection and **routing-based SSRF** with Burp Collaborator.
+- **Ready-to-host CORS proof-of-concept pages** for every exploitable CORS finding.
 
 ## How it works
 
@@ -60,7 +62,7 @@ each header variant; the response body and headers are searched for it and the c
 
 ## Usage
 
-Right-click a request → **HeaderHavoc: run all tests** / **test CORS** / **test Host header injection**, or run an active scan.
+Right-click a request → **HeaderHavoc: run all tests** / **test CORS** / **test Host header injection**, or run an active scan. For CORS findings, click **CORS PoC…** to save proof-of-concept pages.
 
 ## Settings
 
@@ -84,9 +86,10 @@ Every issue includes a full description, remediation advice and highlighted requ
 
 | Capability | Professional | Community |
 |---|:---:|:---:|
-| HeaderHavoc tab, context menu, results table | ✅ | ✅ |
-| Automatic (Proxy-driven) analysis | ✅ | ✅ |
-| Scanner checks & issues in the Dashboard / Target tab | ✅ | — |
+| HeaderHavoc tab and context-menu actions | ✅ | ✅ |
+| Passive scan check (CORS policy review) | ✅ | — |
+| Active scan check (CORS, Host header and routing-based SSRF probes) | ✅ | — |
+| Issues in the Dashboard / Target tab | ✅ | — |
 
 Every results table has **Export report…** (an HTML or Markdown report with the request/response evidence of each finding) and *Export CSV*. Results are also saved in the Burp project file and restored when Burp or the extension restarts (Community edition only has temporary projects, so export a report to keep them).
 
