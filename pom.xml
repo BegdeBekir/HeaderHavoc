@@ -7,7 +7,7 @@
 
     <groupId>io.github.begdebekir</groupId>
     <artifactId>headerhavoc</artifactId>
-    <version>1.2.1</version>
+    <version>1.2.2</version>
     <packaging>jar</packaging>
     <name>HeaderHavoc</name>
     <description>CORS misconfiguration and Host header injection scanner</description>
