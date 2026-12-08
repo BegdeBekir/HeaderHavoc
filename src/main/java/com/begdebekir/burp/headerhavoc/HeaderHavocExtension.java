@@ -1,0 +1,256 @@
+package com.begdebekir.burp.headerhavoc;
+
+import burp.api.montoya.BurpExtension;
+import burp.api.montoya.MontoyaApi;
+import burp.api.montoya.http.Http;
+import burp.api.montoya.http.message.HttpRequestResponse;
+import burp.api.montoya.http.message.requests.HttpRequest;
+import burp.api.montoya.scanner.AuditResult;
+import burp.api.montoya.scanner.ConsolidationAction;
+import burp.api.montoya.scanner.audit.insertionpoint.AuditInsertionPoint;
+import burp.api.montoya.scanner.audit.issues.AuditIssue;
+import burp.api.montoya.scanner.audit.issues.AuditIssueConfidence;
+import burp.api.montoya.scanner.audit.issues.AuditIssueSeverity;
+import burp.api.montoya.scanner.scancheck.ActiveScanCheck;
+import burp.api.montoya.scanner.scancheck.PassiveScanCheck;
+import burp.api.montoya.scanner.scancheck.ScanCheckType;
+import burp.api.montoya.ui.contextmenu.ContextMenuEvent;
+import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
+import com.begdebekir.burp.common.Issues;
+import com.begdebekir.burp.common.Net;
+import com.begdebekir.burp.common.ResultsTable;
+import com.begdebekir.burp.common.Text;
+import com.begdebekir.burp.common.Ui;
+import com.begdebekir.burp.common.Workers;
+
+import javax.swing.*;
+import java.awt.*;
+import java.util.ArrayList;
+import java.util.LinkedHashMap;
+import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.atomic.AtomicInteger;
+
+/** HeaderHavoc — CORS misconfiguration and Host header injection testing. */
+public class HeaderHavocExtension implements BurpExtension {
+    static final String NAME = "HeaderHavoc";
+    static final String CORS_BG = "Cross-Origin Resource Sharing tells browsers which other origins may read a response. If the server reflects untrusted "
+            + "origins and allows credentials, a malicious website can read the victim's authenticated data (API responses, CSRF tokens, PII).";
+    static final String CORS_FIX = "Compare the Origin header against an exact allow-list of trusted origins. Never reflect arbitrary origins or 'null', "
+            + "and only send Access-Control-Allow-Credentials: true for origins that truly need it. Add 'Vary: Origin'.";
+    static final String HOST_BG = "Applications that build absolute URLs from the Host or X-Forwarded-Host header can be tricked into generating links to an "
+            + "attacker's domain: password reset poisoning, web cache poisoning, open redirects and routing-based SSRF.";
+    static final String HOST_FIX = "Build absolute URLs from a configured canonical host name, not from request headers. Configure the reverse proxy to "
+            + "overwrite (not forward) X-Forwarded-Host and reject unknown Host values.";
+
+    private MontoyaApi api;
+    private ExecutorService pool;
+    private ResultsTable table;
+    private final AtomicInteger n = new AtomicInteger();
+
+    @Override
+    public void initialize(MontoyaApi api) {
+        this.api = api;
+        api.extension().setName(NAME);
+        pool = Workers.pool(api, "headerhavoc", 3);
+        api.scanner().registerActiveScanCheck(new CorsCheck(), ScanCheckType.PER_REQUEST);
+        api.scanner().registerActiveScanCheck(new HostCheck(), ScanCheckType.PER_REQUEST);
+        api.scanner().registerPassiveScanCheck(new PassiveCors(), ScanCheckType.PER_REQUEST);
+        api.userInterface().registerContextMenuItemsProvider(new Menu());
+        SwingUtilities.invokeLater(() -> {
+            table = new ResultsTable(api, new String[]{"#", "Test", "URL", "Probe", "Sent", "Result", "Risk"},
+                    new Class<?>[]{Integer.class, String.class, String.class, String.class, String.class, String.class, String.class});
+            table.setColumnWidths(40, 50, 360, 200, 280, 300, 70);
+            JPanel root = new JPanel(new BorderLayout());
+            root.add(Ui.header("HeaderHavoc — CORS & Host header attacks",
+                    "Right-click a request → <b>HeaderHavoc: test CORS</b> / <b>test Host header</b>. Both also run as active scan checks; "
+                            + "a passive check flags dangerous CORS headers already present in your traffic."), BorderLayout.NORTH);
+            root.add(table, BorderLayout.CENTER);
+            Ui.themed(api, root);
+            api.userInterface().registerSuiteTab(NAME, root);
+        });
+        api.logging().logToOutput(NAME + " loaded.");
+    }
+
+    static AuditIssueSeverity sev(HavocLogic.Risk r) {
+        return switch (r) {
+            case HIGH -> AuditIssueSeverity.HIGH;
+            case MEDIUM -> AuditIssueSeverity.MEDIUM;
+            case LOW -> AuditIssueSeverity.LOW;
+            default -> AuditIssueSeverity.INFORMATION;
+        };
+    }
+
+    // ------------------------------------------------------------------ CORS
+
+    List<AuditIssue> testCors(HttpRequestResponse base, Http http, boolean toTable) {
+        List<AuditIssue> issues = new ArrayList<>();
+        HttpRequest req = base.request();
+        String rand = Text.rand(5);
+        for (HavocLogic.OriginProbe p : HavocLogic.origins(req.httpService().host(), req.httpService().secure(), rand)) {
+            HttpRequestResponse rr = Net.send(http, Net.setHeader(req, "Origin", p.origin()));
+            if (rr == null) continue;
+            String acao = rr.response().headerValue("Access-Control-Allow-Origin");
+            String acac = rr.response().headerValue("Access-Control-Allow-Credentials");
+            HavocLogic.CorsResult r = HavocLogic.evaluate(p.origin(), acao, acac);
+            HavocLogic.Risk risk = HavocLogic.risk(p, r);
+            if (toTable && table != null) {
+                table.add(new Object[]{n.incrementAndGet(), "CORS", Text.truncate(req.url(), 140), p.label(), "Origin: " + p.origin(),
+                                "ACAO: " + (acao == null ? "-" : acao) + " | ACAC: " + (acac == null ? "-" : acac), risk.name()},
+                        risk == HavocLogic.Risk.HIGH ? ResultsTable.RED : risk == HavocLogic.Risk.MEDIUM ? ResultsTable.ORANGE
+                                : risk == HavocLogic.Risk.LOW ? ResultsTable.YELLOW : null, "Probe", rr);
+            }
+            if (risk == HavocLogic.Risk.NONE) continue;
+            boolean vary = rr.response().hasHeader("Vary") && rr.response().headerValue("Vary").toLowerCase().contains("origin");
+            issues.add(Issues.issue("CORS misconfiguration: " + p.label() + (r.credentials() ? " with credentials" : ""),
+                    "The server answered the request with " + Issues.code("Origin: " + p.origin()) + " with "
+                            + Issues.code("Access-Control-Allow-Origin: " + acao)
+                            + (r.credentials() ? " and " + Issues.code("Access-Control-Allow-Credentials: true") + "." : " (no credentials).")
+                            + "<br><br>" + Text.html(p.why())
+                            + (r.credentials() ? "" : "<br>Without credentials only unauthenticated data is exposed, which lowers the impact.")
+                            + (vary ? "" : "<br><b>Vary: Origin</b> is missing, so a cache may serve this response to other origins."),
+                    CORS_FIX, CORS_BG, base, sev(risk), AuditIssueConfidence.CERTAIN, Issues.mark(rr, p.origin(), p.origin())));
+        }
+        return issues;
+    }
+
+    private final class CorsCheck implements ActiveScanCheck {
+        @Override public String checkName() { return "HeaderHavoc CORS"; }
+
+        @Override
+        public AuditResult doCheck(HttpRequestResponse base, AuditInsertionPoint ip, Http http) {
+            if (Net.isStatic(base.request())) return AuditResult.auditResult();
+            return AuditResult.auditResult(testCors(base, http, false));
+        }
+
+        @Override
+        public ConsolidationAction consolidateIssues(AuditIssue a, AuditIssue b) {
+            return Issues.consolidate(a, b);
+        }
+    }
+
+    private final class PassiveCors implements PassiveScanCheck {
+        @Override public String checkName() { return "HeaderHavoc passive CORS"; }
+
+        @Override
+        public AuditResult doCheck(HttpRequestResponse rr) {
+            if (!Net.ok(rr)) return AuditResult.auditResult();
+            String acao = rr.response().headerValue("Access-Control-Allow-Origin");
+            String acac = rr.response().headerValue("Access-Control-Allow-Credentials");
+            String origin = rr.request().headerValue("Origin");
+            if (acao == null) return AuditResult.auditResult();
+            boolean creds = "true".equalsIgnoreCase(acac == null ? "" : acac.trim());
+            if (acao.trim().equals("null") && creds) {
+                return AuditResult.auditResult(Issues.issue("CORS trusts the null origin with credentials",
+                        "The response allows the " + Issues.code("null") + " origin with credentials.",
+                        CORS_FIX, CORS_BG, rr, AuditIssueSeverity.HIGH, AuditIssueConfidence.FIRM, Issues.markResponse(rr, "Access-Control-Allow-Origin")));
+            }
+            if (origin != null && creds && acao.trim().equalsIgnoreCase(origin.trim())
+                    && !origin.toLowerCase().contains(rr.request().httpService().host().toLowerCase())) {
+                return AuditResult.auditResult(Issues.issue("CORS allows a cross-origin site with credentials",
+                        "The origin " + Issues.code(origin) + " is allowed to read this response with credentials. "
+                                + "Run the active check (or right-click → HeaderHavoc) to see whether arbitrary origins are reflected.",
+                        CORS_FIX, CORS_BG, rr, AuditIssueSeverity.INFORMATION, AuditIssueConfidence.CERTAIN, Issues.markResponse(rr, origin)));
+            }
+            return AuditResult.auditResult();
+        }
+
+        @Override
+        public ConsolidationAction consolidateIssues(AuditIssue a, AuditIssue b) {
+            return Issues.consolidate(a, b);
+        }
+    }
+
+    // ----------------------------------------------------------------- Host
+
+    List<AuditIssue> testHost(HttpRequestResponse original, Http http, boolean toTable) {
+        List<AuditIssue> issues = new ArrayList<>();
+        HttpRequest req = original.request();
+        HttpRequestResponse base = Net.ok(original) ? original : Net.send(http, req);
+        if (base == null) return issues;
+        String canary = "hh" + Text.rand(6) + ".example";
+        for (HavocLogic.HostProbe p : HavocLogic.hostProbes(req.httpService().host(), canary)) {
+            HttpRequest attack = Net.setHeader(req, p.header(), p.value());
+            String bust = "hhcb=" + Text.rand(6);          // keep poisoned responses out of shared caches
+            attack = attack.withPath(attack.path() + (attack.path().contains("?") ? "&" : "?") + bust);
+            HttpRequestResponse rr = Net.send(http, attack);
+            if (rr == null) continue;
+            List<String> where = HavocLogic.reflections(rr.response().toString(), canary);
+            boolean inLocation = where.stream().anyMatch(w -> w.equalsIgnoreCase("header Location"));
+            boolean inUrl = where.stream().anyMatch(w -> w.startsWith("body URL"));
+            String headersPart = rr.response().toString().split("\r?\n\r?\n", 2)[0];
+            boolean cache = HavocLogic.cacheable(headersPart);
+            boolean reset = HavocLogic.resetLike(req.path());
+            HavocLogic.Risk risk = where.isEmpty() ? HavocLogic.Risk.NONE
+                    : (reset && (inUrl || where.contains("body"))) || (cache && (inUrl || inLocation)) ? HavocLogic.Risk.HIGH
+                    : inLocation || inUrl ? HavocLogic.Risk.MEDIUM : HavocLogic.Risk.LOW;
+            if (toTable && table != null) {
+                table.add(new Object[]{n.incrementAndGet(), "Host", Text.truncate(req.url(), 140), p.label(), p.header() + ": " + p.value(),
+                                where.isEmpty() ? "not reflected (status " + rr.response().statusCode() + ")" : "reflected in " + String.join(", ", where)
+                                        + (cache ? " [cacheable]" : ""), risk.name()},
+                        risk == HavocLogic.Risk.HIGH ? ResultsTable.RED : risk == HavocLogic.Risk.MEDIUM ? ResultsTable.ORANGE
+                                : risk == HavocLogic.Risk.LOW ? ResultsTable.YELLOW : null,
+                        new LinkedHashMap<>(java.util.Map.of("Probe", Issues.mark(rr, p.value(), canary, canary.replace(".", "-")))));
+            }
+            if (risk == HavocLogic.Risk.NONE) continue;
+            String impact = inLocation ? "The server redirects to the injected host: redirect / cache poisoning."
+                    : inUrl ? "Absolute URLs in the page (links, scripts or forms) point to the injected host."
+                    : "The injected host is reflected in the response.";
+            if (reset) impact += "<br><b>This looks like a password-reset / verification endpoint:</b> if the e-mailed link is built the same way, "
+                    + "victims receive a link to the attacker's host and leak their token (password reset poisoning).";
+            if (cache) impact += "<br><b>The response appears cacheable:</b> test for web cache poisoning (the scan used a cache-buster parameter).";
+            issues.add(Issues.issue("Host header injection via " + p.label(),
+                    "Sending " + Issues.code(p.header() + ": " + p.value()) + " made the application use the attacker-controlled host "
+                            + Issues.code(canary) + " (" + Text.html(String.join(", ", where)) + ").<br><br>" + impact,
+                    HOST_FIX, HOST_BG, base, sev(risk), inLocation || inUrl ? AuditIssueConfidence.FIRM : AuditIssueConfidence.TENTATIVE,
+                    base, Issues.mark(rr, p.value(), canary, canary.replace(".", "-"))));
+        }
+        return issues;
+    }
+
+    private final class HostCheck implements ActiveScanCheck {
+        @Override public String checkName() { return "HeaderHavoc Host header"; }
+
+        @Override
+        public AuditResult doCheck(HttpRequestResponse base, AuditInsertionPoint ip, Http http) {
+            if (Net.isStatic(base.request())) return AuditResult.auditResult();
+            return AuditResult.auditResult(testHost(base, http, false));
+        }
+
+        @Override
+        public ConsolidationAction consolidateIssues(AuditIssue a, AuditIssue b) {
+            return Issues.consolidate(a, b);
+        }
+    }
+
+    // ---------------------------------------------------------- context menu
+
+    private void reportAll(List<AuditIssue> issues) {
+        for (AuditIssue i : issues) {
+            try {
+                api.siteMap().add(i);
+            } catch (Exception ignored) {
+                // Community edition
+            }
+        }
+    }
+
+    private final class Menu implements ContextMenuItemsProvider {
+        @Override
+        public List<Component> provideMenuItems(ContextMenuEvent event) {
+            List<HttpRequestResponse> sel = new ArrayList<>(event.selectedRequestResponses());
+            event.messageEditorRequestResponse().ifPresent(m -> sel.add(m.requestResponse()));
+            if (sel.isEmpty()) return List.of();
+            JMenuItem cors = new JMenuItem("HeaderHavoc: test CORS (" + sel.size() + ")");
+            cors.addActionListener(e -> sel.forEach(rr -> Workers.run(api, pool, () -> reportAll(testCors(rr, api.http(), true)))));
+            JMenuItem host = new JMenuItem("HeaderHavoc: test Host header injection (" + sel.size() + ")");
+            host.addActionListener(e -> sel.forEach(rr -> Workers.run(api, pool, () -> reportAll(testHost(rr, api.http(), true)))));
+            JMenuItem both = new JMenuItem("HeaderHavoc: run all tests");
+            both.addActionListener(e -> sel.forEach(rr -> Workers.run(api, pool, () -> {
+                reportAll(testCors(rr, api.http(), true));
+                reportAll(testHost(rr, api.http(), true));
+            })));
+            return List.of(cors, host, both);
+        }
+    }
+}
