@@ -22,7 +22,8 @@ origins, and **Host header injection** where the application builds links, redir
 
 ## Features
 
-- **CORS probes** (7): arbitrary origin, `null`, prefix / suffix matches of the target, subdomain, HTTP downgrade, special-character bypass — each evaluated for `Access-Control-Allow-Origin` reflection **and** `Allow-Credentials`.
+- **CORS probes**: arbitrary origin, `null`, prefix / suffix matches, subdomain, HTTP downgrade, special-character bypass — each evaluated for `Access-Control-Allow-Origin` reflection **and** `Allow-Credentials`.
+- **Trusted-origin aware**: the request's own `Origin` / `Referer` (e.g. the SPA front-end `app.example.com` calling `api.example.com`) gets its own prefix / suffix / subdomain / HTTP probes, catching allow-lists that only trust the front-end.
 - **Risk rating**: reflection + credentials = High, `null` + credentials = High, without credentials = Low/Info.
 - **Host header probes** (9): arbitrary `Host`, `X-Forwarded-Host`, `X-Host`, `X-Forwarded-Server`, `X-HTTP-Host-Override`, `Forwarded`, port injection, absolute-URL request line, duplicate `Host`.
 - Detects the canary in **Location, links, scripts, meta tags** and marks **cacheable** responses (cache poisoning potential) and **password-reset-like** endpoints.
@@ -94,16 +95,30 @@ cd HeaderHavoc
 .\build.ps1         # Windows PowerShell
 ```
 
+### Maven / IntelliJ IDEA
+
+The repository is a standard Maven project (`pom.xml`), so it opens directly in **IntelliJ IDEA**, Eclipse or VS Code:
+*File → Open →* select the cloned folder. The Montoya API is a `provided` dependency — compiled against, never bundled.
+
+```bash
+mvn package         # compiles, runs the self-tests, writes target/HeaderHavoc.jar
+mvn package -DskipTests
+```
+
+The Java package is `io.github.begdebekir.burp.headerhavoc` (reverse-DNS of the author's GitHub Pages domain), so it never clashes with
+other extensions loaded in the same Burp instance.
+
 The detection logic lives in plain Java classes that are covered by `src/test/java/.../SelfTest.java`; the same tests run in
 [GitHub Actions](https://github.com/BegdeBekir/HeaderHavoc/actions) on every push.
 
 ### Project layout
 
 ```
-src/main/java/com/begdebekir/burp/headerhavoc/    extension + detection logic
-src/main/java/com/begdebekir/burp/common/   shared helpers (results table, issues, HTTP, similarity, JSON)
+src/main/java/io/github/begdebekir/burp/headerhavoc/    extension + detection logic
+src/main/java/io/github/begdebekir/burp/common/   shared helpers (results table, issues, HTTP, similarity, JSON)
 src/test/java/                               dependency-free self-tests
-build.sh / build.ps1                         one-command build
+pom.xml                                      Maven build (IDE import, `mvn package`)
+build.sh / build.ps1                         one-command build without Maven
 ```
 
 ## Part of the Burp extension arsenal

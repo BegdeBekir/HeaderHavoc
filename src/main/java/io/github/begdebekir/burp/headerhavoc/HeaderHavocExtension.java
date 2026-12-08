@@ -1,4 +1,4 @@
-package com.begdebekir.burp.headerhavoc;
+package io.github.begdebekir.burp.headerhavoc;
 
 import burp.api.montoya.BurpExtension;
 import burp.api.montoya.MontoyaApi;
@@ -16,12 +16,12 @@ import burp.api.montoya.scanner.scancheck.PassiveScanCheck;
 import burp.api.montoya.scanner.scancheck.ScanCheckType;
 import burp.api.montoya.ui.contextmenu.ContextMenuEvent;
 import burp.api.montoya.ui.contextmenu.ContextMenuItemsProvider;
-import com.begdebekir.burp.common.Issues;
-import com.begdebekir.burp.common.Net;
-import com.begdebekir.burp.common.ResultsTable;
-import com.begdebekir.burp.common.Text;
-import com.begdebekir.burp.common.Ui;
-import com.begdebekir.burp.common.Workers;
+import io.github.begdebekir.burp.common.Issues;
+import io.github.begdebekir.burp.common.Net;
+import io.github.begdebekir.burp.common.ResultsTable;
+import io.github.begdebekir.burp.common.Text;
+import io.github.begdebekir.burp.common.Ui;
+import io.github.begdebekir.burp.common.Workers;
 
 import javax.swing.*;
 import java.awt.*;
@@ -87,7 +87,10 @@ public class HeaderHavocExtension implements BurpExtension {
         List<AuditIssue> issues = new ArrayList<>();
         HttpRequest req = base.request();
         String rand = Text.rand(5);
-        for (HavocLogic.OriginProbe p : HavocLogic.origins(req.httpService().host(), req.httpService().secure(), rand)) {
+        List<String> trusted = new ArrayList<>();
+        trusted.add(req.headerValue("Origin"));
+        trusted.add(req.headerValue("Referer"));
+        for (HavocLogic.OriginProbe p : HavocLogic.origins(req.httpService().host(), req.httpService().secure(), rand, trusted)) {
             HttpRequestResponse rr = Net.send(http, Net.setHeader(req, "Origin", p.origin()));
             if (rr == null) continue;
             String acao = rr.response().headerValue("Access-Control-Allow-Origin");

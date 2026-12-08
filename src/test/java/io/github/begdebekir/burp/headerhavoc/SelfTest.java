@@ -1,6 +1,6 @@
-package com.begdebekir.burp.headerhavoc;
+package io.github.begdebekir.burp.headerhavoc;
 
-import com.begdebekir.burp.test.T;
+import io.github.begdebekir.burp.test.T;
 
 import java.util.List;
 
@@ -37,6 +37,11 @@ public class SelfTest {
         T.check("private is not cacheable", !HavocLogic.cacheable("HTTP/1.1 200 OK\r\nCache-Control: private\r\nX-Cache: MISS\r\n"));
         T.check("reset path", HavocLogic.resetLike("/account/forgot-password"));
         T.check("normal path", !HavocLogic.resetLike("/products/1"));
+        List<HavocLogic.OriginProbe> tr = HavocLogic.origins("api.bank.com", true, "abc", java.util.Arrays.asList("https://app.bank.com", null, "garbage"));
+        T.check("trusted front-end origin gets its own prefix probe", tr.stream().anyMatch(p -> p.origin().equals("https://app.bank.com.hhabc-evil.example") && p.label().contains("trusted origin app.bank.com")));
+        T.check("trusted front-end origin gets suffix probe", tr.stream().anyMatch(p -> p.origin().equals("https://hhabcapp.bank.com")));
+        T.eq("garbage/null trusted origins ignored", HavocLogic.origins("api.bank.com", true, "abc").size() * 2 - 2, tr.size());
+        T.eq("same host as trusted origin not duplicated", HavocLogic.origins("api.bank.com", true, "abc").size(), HavocLogic.origins("api.bank.com", true, "abc", List.of("https://api.bank.com/x")).size());
         T.done();
     }
 }
