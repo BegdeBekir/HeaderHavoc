@@ -128,6 +128,28 @@ public final class HavocLogic {
                 || (h.contains("cache-control:") && (h.contains("public") || h.contains("max-age=") || h.contains("s-maxage")));
     }
 
+    // ------------------------------------------------ routing-based SSRF
+
+    public static final List<String> ROUTING_PROBES = List.of("Host header", "absolute URL in the request line", "X-Forwarded-Host", "duplicate Host header");
+
+    public static burp.api.montoya.http.message.requests.HttpRequest routingRequest(String probe, burp.api.montoya.http.message.requests.HttpRequest req, String host) {
+        return switch (probe) {
+            case "Host header" -> req.withUpdatedHeader("Host", host);
+            case "absolute URL in the request line" -> req.withPath("http://" + host + (req.path().startsWith("/") ? req.path() : "/" + req.path()));
+            case "X-Forwarded-Host" -> req.hasHeader("X-Forwarded-Host") ? req.withUpdatedHeader("X-Forwarded-Host", host) : req.withAddedHeader("X-Forwarded-Host", host);
+            default -> req.withAddedHeader("Host", host);
+        };
+    }
+
+    public static String routingDescription(String probe, String host) {
+        return switch (probe) {
+            case "Host header" -> "Host: " + host;
+            case "absolute URL in the request line" -> "the absolute-form request target http://" + host + "/…";
+            case "X-Forwarded-Host" -> "X-Forwarded-Host: " + host;
+            default -> "a second Host: " + host + " header";
+        };
+    }
+
     public static boolean resetLike(String path) {
         return path.toLowerCase(Locale.ROOT).matches(".*(reset|forgot|recover|password|passwd|invite|verify|confirm|activation|magic).*");
     }

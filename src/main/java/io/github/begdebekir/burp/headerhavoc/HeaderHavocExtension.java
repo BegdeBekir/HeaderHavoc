@@ -28,6 +28,7 @@ import java.awt.*;
 import java.util.ArrayList;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.atomic.AtomicInteger;
 
@@ -55,6 +56,7 @@ public class HeaderHavocExtension implements BurpExtension {
         pool = Workers.pool(api, "headerhavoc", 3);
         api.scanner().registerActiveScanCheck(new CorsCheck(), ScanCheckType.PER_REQUEST);
         api.scanner().registerActiveScanCheck(new HostCheck(), ScanCheckType.PER_REQUEST);
+        api.scanner().registerActiveScanCheck(new RoutingCheck(), ScanCheckType.PER_HOST);
         api.scanner().registerPassiveScanCheck(new PassiveCors(), ScanCheckType.PER_REQUEST);
         api.userInterface().registerContextMenuItemsProvider(new Menu());
         SwingUtilities.invokeLater(() -> {
@@ -226,6 +228,95 @@ public class HeaderHavocExtension implements BurpExtension {
         }
     }
 
+    // ------------------------------------------------ routing-based SSRF
+
+    private volatile burp.api.montoya.collaborator.CollaboratorClient collab;
+    private volatile boolean collabTried;
+
+    private burp.api.montoya.collaborator.CollaboratorClient collab() {
+        if (!collabTried) {
+            collabTried = true;
+            try {
+                collab = api.collaborator().createClient();
+            } catch (Exception e) {
+                api.logging().logToOutput("HeaderHavoc: Burp Collaborator not available (" + e.getMessage() + "); routing-based SSRF test disabled.");
+            }
+        }
+        return collab;
+    }
+
+    /**
+     * Routing-based SSRF: front-end proxies and load balancers that route by the Host header (or by an absolute URL in the request
+     * line) can be made to send the request to any host. Each probe points at its own Collaborator payload; an HTTP interaction
+     * proves that the infrastructure forwarded the request — the first step to reaching internal hosts.
+     */
+    List<AuditIssue> testRouting(HttpRequestResponse base, Http http, boolean toTable) {
+        List<AuditIssue> issues = new ArrayList<>();
+        var client = collab();
+        if (client == null) return issues;
+        HttpRequest req = base.request();
+        Map<String, Object[]> sent = new LinkedHashMap<>();
+        for (String probe : HavocLogic.ROUTING_PROBES) {
+            String host;
+            try {
+                host = client.generatePayload().toString();
+            } catch (Exception e) {
+                return issues;
+            }
+            HttpRequest r = HavocLogic.routingRequest(probe, req, host);
+            HttpRequestResponse rr = Net.send(http, r);
+            sent.put(host, new Object[]{probe, rr != null ? rr : burp.api.montoya.http.message.HttpRequestResponse.httpRequestResponse(r, null)});
+        }
+        Map<String, burp.api.montoya.collaborator.InteractionType> seen = new LinkedHashMap<>();
+        for (int attempt = 0; attempt < 3; attempt++) {
+            Workers.sleep(1500);
+            for (String host : sent.keySet()) {
+                try {
+                    for (var i : client.getInteractions(burp.api.montoya.collaborator.InteractionFilter.interactionPayloadFilter(host))) {
+                        if (i.type() == burp.api.montoya.collaborator.InteractionType.HTTP || !seen.containsKey(host)) seen.put(host, i.type());
+                    }
+                } catch (Exception ignored) {
+                    // keep polling the others
+                }
+            }
+            if (seen.size() == sent.size()) break;
+        }
+        for (Map.Entry<String, Object[]> e : sent.entrySet()) {
+            String probe = (String) e.getValue()[0];
+            HttpRequestResponse rr = (HttpRequestResponse) e.getValue()[1];
+            var type = seen.get(e.getKey());
+            boolean http_ = type == burp.api.montoya.collaborator.InteractionType.HTTP;
+            if (toTable && table != null) table.add(new Object[]{n.incrementAndGet(), "Routing", Text.truncate(req.url(), 140), probe, e.getKey(),
+                            type == null ? "no interaction" : type.name() + " interaction from the target", type == null ? "NONE" : http_ ? "HIGH" : "MEDIUM"},
+                    type == null ? null : http_ ? ResultsTable.RED : ResultsTable.ORANGE, "Probe", rr);
+            if (type == null) continue;
+            issues.add(Issues.issue((http_ ? "Routing-based SSRF via " : "External service interaction via ") + probe,
+                    "The request was sent with " + Text.html(HavocLogic.routingDescription(probe, e.getKey())) + " and the target infrastructure made a <b>"
+                            + type.name() + "</b> interaction with that host. "
+                            + (http_ ? "A front-end proxy or load balancer forwards requests to whatever host the client names: point it at internal "
+                            + "addresses (e.g. <code>192.168.0.1</code>, <code>localhost</code>, admin panels) to reach systems that are not exposed."
+                            : "Only DNS was observed: the host name is resolved, so request forwarding may be possible behind a firewall."),
+                    "Route requests only to an allow-list of virtual hosts, reject unknown Host values and absolute-form request targets at the edge.",
+                    HOST_BG, base, http_ ? AuditIssueSeverity.HIGH : AuditIssueSeverity.MEDIUM,
+                    http_ ? AuditIssueConfidence.CERTAIN : AuditIssueConfidence.FIRM, rr));
+        }
+        return issues;
+    }
+
+    private final class RoutingCheck implements ActiveScanCheck {
+        @Override public String checkName() { return "HeaderHavoc routing-based SSRF"; }
+
+        @Override
+        public AuditResult doCheck(HttpRequestResponse base, AuditInsertionPoint ip, Http http) {
+            return AuditResult.auditResult(testRouting(base, http, false));
+        }
+
+        @Override
+        public ConsolidationAction consolidateIssues(AuditIssue a, AuditIssue b) {
+            return Issues.consolidate(a, b);
+        }
+    }
+
     // ---------------------------------------------------------- context menu
 
     private void reportAll(List<AuditIssue> issues) {
@@ -252,8 +343,11 @@ public class HeaderHavocExtension implements BurpExtension {
             both.addActionListener(e -> sel.forEach(rr -> Workers.run(api, pool, () -> {
                 reportAll(testCors(rr, api.http(), true));
                 reportAll(testHost(rr, api.http(), true));
+                reportAll(testRouting(rr, api.http(), true));
             })));
-            return List.of(cors, host, both);
+            JMenuItem routing = new JMenuItem("HeaderHavoc: test routing-based SSRF (Collaborator)");
+            routing.addActionListener(e -> sel.forEach(rr -> Workers.run(api, pool, () -> reportAll(testRouting(rr, api.http(), true)))));
+            return List.of(cors, host, routing, both);
         }
     }
 }

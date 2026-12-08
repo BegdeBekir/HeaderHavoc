@@ -29,6 +29,7 @@ origins, and **Host header injection** where the application builds links, redir
 - Detects the canary in **Location, links, scripts, meta tags** and marks **cacheable** responses (cache poisoning potential) and **password-reset-like** endpoints.
 - Cache buster (`hhcb`) on every probe so testing never poisons real users.
 - Passive CORS check + active checks + context menu.
+- **Routing-based SSRF** (new in 1.2): sends Collaborator payloads in the Host header, an absolute request URL, `X-Forwarded-Host` and a duplicate Host header, then polls Collaborator — HTTP interactions are reported as **Routing-based SSRF (High)**, DNS-only as external service interaction. Runs per host in the active scanner.
 
 ## How it works
 
@@ -67,6 +68,7 @@ Settings are stored with Burp's extension preferences and survive restarts.
 | CORS trusts the null origin with credentials | High |
 | CORS misconfiguration: *probe* | Low–Info |
 | Host header injection via *header* (cacheable / reset-like flagged) | Medium–High |
+| Routing-based SSRF via … / External service interaction via … | High / Medium |
 
 Every issue includes a full description, remediation advice and highlighted request/response evidence.
 
