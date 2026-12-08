@@ -62,6 +62,7 @@ public class HeaderHavocExtension implements BurpExtension {
         SwingUtilities.invokeLater(() -> {
             table = new ResultsTable(api, new String[]{"#", "Test", "URL", "Probe", "Sent", "Result", "Risk"},
                     new Class<?>[]{Integer.class, String.class, String.class, String.class, String.class, String.class, String.class});
+            table.persistIn("table");
             table.setColumnWidths(40, 50, 360, 200, 280, 300, 70);
             JPanel root = new JPanel(new BorderLayout());
             root.add(Ui.header("HeaderHavoc — CORS & Host header attacks",
