@@ -1,17 +1,17 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<!-- Maven build for IDEs (IntelliJ IDEA, Eclipse, VS Code) and CI. `mvn package` runs the self-tests and writes target/HeaderHavoc.jar -->
+<!-- Maven build for IDEs (IntelliJ IDEA, Eclipse, VS Code) and CI. `mvn package` runs the self-tests and writes target/ResetPoison.jar -->
 <project xmlns="http://maven.apache.org/POM/4.0.0"
          xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance"
          xsi:schemaLocation="http://maven.apache.org/POM/4.0.0 https://maven.apache.org/xsd/maven-4.0.0.xsd">
     <modelVersion>4.0.0</modelVersion>
 
     <groupId>io.github.begdebekir</groupId>
-    <artifactId>headerhavoc</artifactId>
-    <version>1.4.0</version>
+    <artifactId>resetpoison</artifactId>
+    <version>2.0.0</version>
     <packaging>jar</packaging>
-    <name>HeaderHavoc</name>
-    <description>CORS misconfiguration and Host header injection scanner</description>
-    <url>https://github.com/BegdeBekir/HeaderHavoc</url>
+    <name>ResetPoison</name>
+    <description>Prove password-reset link poisoning with Burp Collaborator, one host input at a time</description>
+    <url>https://github.com/BegdeBekir/ResetPoison</url>
 
     <licenses>
         <license>
@@ -38,7 +38,7 @@
     </dependencies>
 
     <build>
-        <finalName>HeaderHavoc</finalName>
+        <finalName>ResetPoison</finalName>
         <plugins>
             <plugin>
                 <groupId>org.apache.maven.plugins</groupId>
@@ -65,7 +65,7 @@
                                 <argument>-Djava.awt.headless=true</argument>
                                 <argument>-classpath</argument>
                                 <classpath/>
-                                <argument>io.github.begdebekir.burp.headerhavoc.SelfTest</argument>
+                                <argument>io.github.begdebekir.burp.resetpoison.SelfTest</argument>
                             </arguments>
                         </configuration>
                     </execution>
